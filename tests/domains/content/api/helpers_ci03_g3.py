@@ -127,6 +127,7 @@ def build_ci03_g3_http_app(
     clock=None,
     compose_assignment_bound: bool = True,
     assignment_bound: Any | None = None,
+    uow_factory: SqlAlchemyContentUnitOfWorkFactory | None = None,
 ) -> FastAPI:
     kernel = AuthorizationKernel(runtime_engine, known_capabilities=AIEOS_CONTENT_CAPABILITIES)
     authority = KernelCurrentTenantAccessAuthority(kernel)
@@ -154,8 +155,11 @@ def build_ci03_g3_http_app(
         )
     else:
         bound = None
+    content_uow_factory = uow_factory or SqlAlchemyContentUnitOfWorkFactory(
+        runtime_engine
+    )
     app = create_app(
-        uow_factory=SqlAlchemyContentUnitOfWorkFactory(runtime_engine),
+        uow_factory=content_uow_factory,
         teaching_uow_factory=SqlAlchemyTeachingUnitOfWorkFactory(runtime_engine),
         assessment_uow_factory=SqlAlchemyAssessmentUnitOfWorkFactory(runtime_engine),
         assessment_authorization=AllowClassroomAssessmentAuthorization(),
@@ -200,3 +204,29 @@ def client_for_principal(
 
     client._g3_hdr = hdr  # type: ignore[attr-defined]
     return client
+
+
+def g3_client_for(bundle: dict, principal_id: UUID) -> TestClient:
+    return client_for_principal(
+        bundle["app"],
+        bundle["private_key"],
+        tenant_id=bundle["tenant_id"],
+        principal_id=principal_id,
+    )
+
+
+def issue_assigned_review_http(
+    owner: TestClient,
+    content_id: UUID,
+    version_id: UUID,
+    reviewer_id: UUID,
+) -> str:
+    hdr = owner._g3_hdr  # type: ignore[attr-defined]
+    response = owner.post(
+        f"/api/v1/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/issue-assigned-review",
+        json={"reviewer_principal_id": str(reviewer_id)},
+        headers=hdr({}),
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers.get("Cache-Control") == "no-store"
+    return response.json()["assignment_id"]
