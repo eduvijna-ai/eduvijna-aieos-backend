@@ -25,6 +25,7 @@ from tests.domains.content.application.helpers_ci03_g2_i02_snapshot import (
 )
 from aieos.domains.content.application.review_assignment_denial_audit import (
     CONTENT_REVIEW_REVOKE_DENIED,
+    REASON_ASSIGN_CAPABILITY,
     REASON_ISSUER_CLASS,
     REASON_PRINCIPAL_KIND,
     REASON_REVOKE_CAPABILITY,
@@ -60,6 +61,40 @@ I02_E01_BASELINE_CREDITS: tuple[dict[str, str], ...] = (
         "id": "reviewer_class_empty",
         "test": "test_ci03_g2_i02_r4tc01_authority_receipt_postgres::test_new_effect_denied_when_reviewer_class_eligibility_empty",
         "status": "CREDITED",
+    },
+)
+
+I02_E01_KIND_STATUS_EVIDENCE: tuple[dict[str, str], ...] = (
+    {
+        "topic": "HUMAN eligibility loss (status)",
+        "proof": "PrincipalStatus.SUSPENDED while PrincipalKind.HUMAN unchanged",
+        "nodes": "test_reviewer_suspended_human_denies_bound_attest; E01R1 issuer-suspend reviewer attest",
+    },
+    {
+        "topic": "Principal kind change",
+        "proof": "NOT_SUPPORTED — security.principals kind immutable; no legitimate HUMAN→WORKLOAD transition in PG18 fixtures",
+        "nodes": "test_ci03_g2_i02_r4tc01_authority_receipt_postgres::test_publish_rejects_non_human_principal (publish path, WORKLOAD seed)",
+    },
+)
+
+I02_E01_R1_REVIEWER_USE_MAP: tuple[dict[str, str], ...] = (
+    {
+        "requirement": "E01R1-01a",
+        "test": "test_issuer_suspended_human_denies_reviewer_bound_attest",
+        "transition": "issuer ACTIVE HUMAN → SUSPENDED",
+        "reason": REASON_PRINCIPAL_KIND,
+    },
+    {
+        "requirement": "E01R1-01b",
+        "test": "test_issuer_membership_revoked_denies_reviewer_bound_attest",
+        "transition": "issuer ACTIVE membership → REVOKED",
+        "reason": REASON_ASSIGN_CAPABILITY,
+    },
+    {
+        "requirement": "E01R1-01c",
+        "test": "test_issuer_teacher_class_removed_denies_reviewer_bound_attest",
+        "transition": "issuer teacher_authority(class) → ()",
+        "reason": REASON_ISSUER_CLASS,
     },
 )
 
@@ -418,3 +453,224 @@ def test_issuer_teacher_class_removed_denies_bound_revoke(
         correlation_id=event.correlation_id,
         reason_code=REASON_ISSUER_CLASS,
     )
+
+
+def test_issuer_suspended_human_denies_reviewer_bound_attest(
+    ci03_g2_bootstrap_engine: Engine,
+    ci03_g2_runtime_engine: Engine,
+) -> None:
+    (
+        tenant_id,
+        owner_id,
+        reviewer_id,
+        provider,
+        _revoke,
+        assignment_id,
+        content_id,
+        version_id,
+        revision,
+    ) = _bound_hint_scenario(
+        ci03_g2_bootstrap_engine, ci03_g2_runtime_engine, clock=lambda: _NOW
+    )
+    seed_principal(
+        ci03_g2_bootstrap_engine,
+        owner_id,
+        principal_kind=PrincipalKind.HUMAN,
+        status=PrincipalStatus.SUSPENDED,
+    )
+    event = _correlated_event(reviewer_id)
+    before = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    attest = integrated_attest_service(
+        ci03_g2_runtime_engine,
+        tenant_id,
+        clock=lambda: _NOW,
+        school_context_provider=provider,
+    )
+    with pytest.raises(UnauthorizedError, match="not authorized"):
+        attest.record(
+            tenant_id,
+            reviewer_id,
+            content_id=content_id,
+            version_id=version_id,
+            expected_aggregate_revision=revision,
+            per_question_outcomes=_positive_outcomes(
+                _hinted_ids_from_version(ci03_g2_runtime_engine, tenant_id, version_id)
+            ),
+            idempotency_key=f"e01r1-issuer-suspend-attest-{uuid.uuid7()}",
+            event_context=event,
+            audit_provenance=api_mutation_audit_provenance(reviewer_id),
+            now=_NOW,
+        )
+    after = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    assert_snapshot_unchanged_except_denial(before, after)
+    assert_latest_denial_matches(
+        ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        principal_id=reviewer_id,
+        content_id=content_id,
+        version_id=version_id,
+        correlation_id=event.correlation_id,
+        reason_code=REASON_PRINCIPAL_KIND,
+    )
+
+
+def test_issuer_membership_revoked_denies_reviewer_bound_attest(
+    ci03_g2_bootstrap_engine: Engine,
+    ci03_g2_runtime_engine: Engine,
+) -> None:
+    (
+        tenant_id,
+        owner_id,
+        reviewer_id,
+        provider,
+        _revoke,
+        assignment_id,
+        content_id,
+        version_id,
+        revision,
+    ) = _bound_hint_scenario(
+        ci03_g2_bootstrap_engine, ci03_g2_runtime_engine, clock=lambda: _NOW
+    )
+    revoke_membership(
+        ci03_g2_bootstrap_engine,
+        tenant_id=tenant_id,
+        principal_id=owner_id,
+    )
+    event = _correlated_event(reviewer_id)
+    before = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    attest = integrated_attest_service(
+        ci03_g2_runtime_engine,
+        tenant_id,
+        clock=lambda: _NOW,
+        school_context_provider=provider,
+    )
+    with pytest.raises(ReviewAssignmentForbidden, match="capability denied"):
+        attest.record(
+            tenant_id,
+            reviewer_id,
+            content_id=content_id,
+            version_id=version_id,
+            expected_aggregate_revision=revision,
+            per_question_outcomes=_positive_outcomes(
+                _hinted_ids_from_version(ci03_g2_runtime_engine, tenant_id, version_id)
+            ),
+            idempotency_key=f"e01r1-issuer-memb-attest-{uuid.uuid7()}",
+            event_context=event,
+            audit_provenance=api_mutation_audit_provenance(reviewer_id),
+            now=_NOW,
+        )
+    after = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    assert_snapshot_unchanged_except_denial(before, after)
+    assert_latest_denial_matches(
+        ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        principal_id=reviewer_id,
+        content_id=content_id,
+        version_id=version_id,
+        correlation_id=event.correlation_id,
+        reason_code=REASON_ASSIGN_CAPABILITY,
+    )
+    _ = owner_id
+
+
+def test_issuer_teacher_class_removed_denies_reviewer_bound_attest(
+    ci03_g2_bootstrap_engine: Engine,
+    ci03_g2_runtime_engine: Engine,
+) -> None:
+    (
+        tenant_id,
+        owner_id,
+        reviewer_id,
+        provider,
+        _revoke,
+        assignment_id,
+        content_id,
+        version_id,
+        revision,
+    ) = _bound_hint_scenario(
+        ci03_g2_bootstrap_engine, ci03_g2_runtime_engine, clock=lambda: _NOW
+    )
+    provider.set_teacher_class_authority(owner_id, ())
+    event = _correlated_event(reviewer_id)
+    before = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    attest = integrated_attest_service(
+        ci03_g2_runtime_engine,
+        tenant_id,
+        clock=lambda: _NOW,
+        school_context_provider=provider,
+    )
+    with pytest.raises(ClassRefNotAssignable):
+        attest.record(
+            tenant_id,
+            reviewer_id,
+            content_id=content_id,
+            version_id=version_id,
+            expected_aggregate_revision=revision,
+            per_question_outcomes=_positive_outcomes(
+                _hinted_ids_from_version(ci03_g2_runtime_engine, tenant_id, version_id)
+            ),
+            idempotency_key=f"e01r1-issuer-class-attest-{uuid.uuid7()}",
+            event_context=event,
+            audit_provenance=api_mutation_audit_provenance(reviewer_id),
+            now=_NOW,
+        )
+    after = capture_durable_snapshot(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        runtime_engine=ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        content_id=content_id,
+        version_id=version_id,
+        assignment_id=assignment_id,
+        reviewer_principal_id=reviewer_id,
+    )
+    assert_snapshot_unchanged_except_denial(before, after)
+    assert_latest_denial_matches(
+        ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        principal_id=reviewer_id,
+        content_id=content_id,
+        version_id=version_id,
+        correlation_id=event.correlation_id,
+        reason_code=REASON_ISSUER_CLASS,
+    )
+    _ = owner_id
