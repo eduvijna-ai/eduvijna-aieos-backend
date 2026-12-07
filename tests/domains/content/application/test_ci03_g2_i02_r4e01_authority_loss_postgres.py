@@ -5,24 +5,32 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from aieos.domains.content.application.audit import api_mutation_audit_provenance
-from aieos.domains.content.application.errors import ReviewForbidden
+from aieos.domains.content.application.errors import (
+    ReviewAssignmentForbidden,
+    ReviewForbidden,
+)
+from aieos.domains.content.domain.identities import ContentId, ContentVersionId
 from aieos.domains.teaching.application.errors import ClassRefNotAssignable
 from aieos.platform.events.models import MutationEventContext
 from aieos.platform.security import UnauthorizedError
 from aieos.platform.security.authorization.decisions import PrincipalKind, PrincipalStatus
 from tests.domains.content.application.helpers_ci03_g2_i01 import integrated_attest_service
 from tests.domains.content.application.helpers_ci03_g2_i02_snapshot import (
+    DurableEffectSnapshot,
     assert_latest_denial_matches,
     assert_snapshot_unchanged_except_denial,
     capture_durable_snapshot,
+    _assert_durable_unchanged_core,
 )
 from aieos.domains.content.application.review_assignment_denial_audit import (
+    CONTENT_REVIEW_REVOKE_DENIED,
     REASON_ISSUER_CLASS,
     REASON_PRINCIPAL_KIND,
-    REASON_REVIEW_CAPABILITY,
+    REASON_REVOKE_CAPABILITY,
 )
 from tests.domains.content.application.test_ci03_g2_i01_assignment_postgres import _NOW
 from tests.domains.content.application.test_ci03_g2_i02_r4b1_acceptance_postgres import (
@@ -75,7 +83,7 @@ I02_E01_CASE_MAP: tuple[dict[str, str], ...] = (
         "requirement": "E01-03",
         "test": "test_issuer_membership_revoked_denies_bound_revoke",
         "transition": "ACTIVE membership → REVOKED",
-        "reason": REASON_REVIEW_CAPABILITY,
+        "reason": REASON_REVOKE_CAPABILITY,
     },
     {
         "requirement": "E01-04",
@@ -93,6 +101,60 @@ def _correlated_event(principal_id: uuid.UUID) -> MutationEventContext:
         actor_principal_id=principal_id,
         effective_actor_id=principal_id,
     )
+
+
+def _assert_snapshot_unchanged_except_revoke_denial(
+    before: DurableEffectSnapshot, after: DurableEffectSnapshot
+) -> None:
+    """Issuer revoke path records ``content.review.revoke.denied``, not mutation.denied."""
+    _assert_durable_unchanged_core(before, after)
+    assert after.slot_active_assignment == before.slot_active_assignment
+    assert after.revocation_rows == before.revocation_rows
+    assert after.mutation_denials == before.mutation_denials
+    assert after.review_revoke_audits == before.review_revoke_audits
+
+
+def _assert_latest_revoke_denial_matches(
+    runtime_engine: Engine,
+    *,
+    tenant_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    content_id: ContentId,
+    version_id: ContentVersionId,
+    correlation_id: uuid.UUID,
+    reason_code: str,
+) -> None:
+    with runtime_engine.connect() as conn:
+        conn.execute(
+            text("SELECT set_config('aieos.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        row = conn.execute(
+            text(
+                """
+                SELECT reason_code, correlation_id
+                FROM security.authorization_denial_records
+                WHERE tenant_id = :tid
+                  AND action = :action
+                  AND principal_id = :pid
+                  AND content_id = :cid
+                  AND version_id = :vid
+                ORDER BY occurred_at DESC
+                LIMIT 1
+                """
+            ),
+            {
+                "tid": tenant_id,
+                "action": CONTENT_REVIEW_REVOKE_DENIED,
+                "pid": principal_id,
+                "cid": content_id.value,
+                "vid": version_id.value,
+            },
+        ).first()
+    assert row is not None
+    got_reason, got_correlation = row
+    assert got_reason == reason_code
+    assert got_correlation == correlation_id
 
 
 def test_issuer_suspended_human_denies_bound_revoke(
@@ -148,8 +210,8 @@ def test_issuer_suspended_human_denies_bound_revoke(
         assignment_id=assignment_id,
         reviewer_principal_id=reviewer_id,
     )
-    assert_snapshot_unchanged_except_denial(before, after)
-    assert_latest_denial_matches(
+    _assert_snapshot_unchanged_except_revoke_denial(before, after)
+    _assert_latest_revoke_denial_matches(
         ci03_g2_runtime_engine,
         tenant_id=tenant_id,
         principal_id=owner_id,
@@ -268,7 +330,7 @@ def test_issuer_membership_revoked_denies_bound_revoke(
         assignment_id=assignment_id,
         reviewer_principal_id=reviewer_id,
     )
-    with pytest.raises(ReviewForbidden):
+    with pytest.raises(ReviewAssignmentForbidden, match="capability denied"):
         revoke.revoke(
             tenant_id,
             owner_id,
@@ -288,15 +350,15 @@ def test_issuer_membership_revoked_denies_bound_revoke(
         assignment_id=assignment_id,
         reviewer_principal_id=reviewer_id,
     )
-    assert_snapshot_unchanged_except_denial(before, after)
-    assert_latest_denial_matches(
+    _assert_snapshot_unchanged_except_revoke_denial(before, after)
+    _assert_latest_revoke_denial_matches(
         ci03_g2_runtime_engine,
         tenant_id=tenant_id,
         principal_id=owner_id,
         content_id=content_id,
         version_id=version_id,
         correlation_id=event.correlation_id,
-        reason_code=REASON_REVIEW_CAPABILITY,
+        reason_code=REASON_REVOKE_CAPABILITY,
     )
     _ = provider
 
@@ -349,8 +411,8 @@ def test_issuer_teacher_class_removed_denies_bound_revoke(
         assignment_id=assignment_id,
         reviewer_principal_id=reviewer_id,
     )
-    assert_snapshot_unchanged_except_denial(before, after)
-    assert_latest_denial_matches(
+    _assert_snapshot_unchanged_except_revoke_denial(before, after)
+    _assert_latest_revoke_denial_matches(
         ci03_g2_runtime_engine,
         tenant_id=tenant_id,
         principal_id=owner_id,
