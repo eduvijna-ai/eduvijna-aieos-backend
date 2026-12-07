@@ -8,7 +8,11 @@ from aieos.domains.education.worksheet_hint_qa import (
     HintQuestionQaAssessment,
     assess_worksheet_hint_qa,
 )
-from aieos.domains.education.worksheet_v2 import WorksheetV2, parse_worksheet_v2
+from aieos.domains.education.worksheet_v2 import (
+    WorksheetQuestionV2,
+    WorksheetV2,
+    parse_worksheet_v2,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,17 +57,16 @@ class ReviewerWorksheetReviewBody:
     attestation: ReviewerWorksheetAttestationSummary | None
 
 
-def _question_projection(question: object) -> ReviewerWorksheetQuestion:
-    q = question  # WorksheetQuestionV2
-    learner_hint = getattr(q, "learner_hint", None)
+def _question_projection(question: WorksheetQuestionV2) -> ReviewerWorksheetQuestion:
+    learner_hint = question.learner_hint
     return ReviewerWorksheetQuestion(
-        question_id=str(q.id),
-        prompt=str(q.prompt),
-        question_type=str(q.question_type.value),
-        options=tuple(str(opt) for opt in q.options),
-        answer=str(q.answer),
-        explanation=str(q.explanation),
-        learner_hint=None if learner_hint is None else str(learner_hint),
+        question_id=question.id,
+        prompt=question.prompt,
+        question_type=question.question_type.value,
+        options=tuple(question.options),
+        answer=question.answer,
+        explanation=question.explanation,
+        learner_hint=learner_hint,
     )
 
 

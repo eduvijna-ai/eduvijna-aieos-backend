@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.engine import Engine
 
 from aieos.development.coherent_school_context import (
+    CLASS_REF_5A,
     DevelopmentCoherentSchoolContextProvider,
     development_coherent_school_context_provider,
 )
@@ -55,7 +56,6 @@ from aieos.platform.security.authorization.decisions import PrincipalKind
 from tests.domains.assessment.helpers_dev08_i02 import MutableSchoolContextClassReader
 from tests.domains.content.api.helpers_ci03_g1_i01 import (
     AUDIENCE,
-    CLASS_REF,
     CURSOR_KEY,
     ISSUER,
     JWKS_URI,
@@ -125,6 +125,8 @@ def build_ci03_g3_http_app(
     public_jwk: dict[str, Any],
     school_context_provider: DevelopmentCoherentSchoolContextProvider | None = None,
     clock=None,
+    compose_assignment_bound: bool = True,
+    assignment_bound: Any | None = None,
 ) -> FastAPI:
     kernel = AuthorizationKernel(runtime_engine, known_capabilities=AIEOS_CONTENT_CAPABILITIES)
     authority = KernelCurrentTenantAccessAuthority(kernel)
@@ -135,20 +137,23 @@ def build_ci03_g3_http_app(
     provider = school_context_provider or development_coherent_school_context_provider(
         tenant_id=tenant_id
     )
-    provider.set_teacher_class_authority(owner_id, (CLASS_REF,))
+    provider.set_teacher_class_authority(owner_id, (CLASS_REF_5A,))
     class_authority = SchoolContextClassAuthorityService(provider)
     reader = MutableSchoolContextClassReader(
         tenant_id=tenant_id,
         teacher_principal_id=owner_id,
-        class_refs=(CLASS_REF,),
+        class_refs=(CLASS_REF_5A,),
     )
-    assignment_bound = assignment_bound_deps(
-        runtime_engine,
-        tenant_id,
-        clock=clock,
-        school_context_provider=provider,
-        issuer_class_authority=class_authority,
-    )
+    if compose_assignment_bound:
+        bound = assignment_bound or assignment_bound_deps(
+            runtime_engine,
+            tenant_id,
+            clock=clock,
+            school_context_provider=provider,
+            issuer_class_authority=class_authority,
+        )
+    else:
+        bound = None
     app = create_app(
         uow_factory=SqlAlchemyContentUnitOfWorkFactory(runtime_engine),
         teaching_uow_factory=SqlAlchemyTeachingUnitOfWorkFactory(runtime_engine),
@@ -171,7 +176,7 @@ def build_ci03_g3_http_app(
             runtime_engine
         ),
         ai_generation_authorization=KernelAIGenerationAuthorization(kernel),
-        assignment_bound=assignment_bound,
+        assignment_bound=bound,
     )
     install_mutation_activation_interlock(app, _EnabledMutationGate())
     return app

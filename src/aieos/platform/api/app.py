@@ -202,6 +202,7 @@ from aieos.domains.learning.application.current_assignments import (
 )
 from aieos.domains.learning.application.get_attempt import GetAttemptService
 from aieos.domains.learning.application.get_learner_hints import GetLearnerHintsService
+from aieos.domains.content.api.cache_control import AssignedReviewCacheControlMiddleware
 from aieos.domains.learning.api.cache_control import LearnerHintsCacheControlMiddleware
 from aieos.domains.learning.application.learner_membership import (
     SchoolContextLearnerMembershipAuthorityService,
@@ -379,6 +380,7 @@ def create_app(
     )
     install_exception_handlers(app)
     app.add_middleware(LearnerHintsCacheControlMiddleware)
+    app.add_middleware(AssignedReviewCacheControlMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(content_v1_router)
     app.include_router(teaching_v1_router)

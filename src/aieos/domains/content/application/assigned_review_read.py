@@ -5,8 +5,11 @@ from __future__ import annotations
 from uuid import UUID
 
 from aieos.domains.content.application.assigned_review_models import AssignedReviewReadModel
+from pydantic import ValidationError
+
 from aieos.domains.content.application.errors import (
     ContentApplicationError,
+    ContentPayloadInvalid,
     ContentVersionNotFound,
     ReviewAssignmentConflict,
     ReviewAssignmentForbidden,
@@ -33,7 +36,11 @@ from aieos.domains.content.application.worksheet_reviewer_projection import (
 )
 from aieos.domains.content.domain.identities import ContentId, ContentVersionId
 from aieos.domains.education.schema import WORKSHEET_SCHEMA_ID, WORKSHEET_SCHEMA_VERSION_V2
-from aieos.domains.teaching.application.errors import SchoolContextUnavailable
+from aieos.domains.teaching.application.errors import (
+    ClassRefNotAssignable,
+    SchoolContextContractError,
+    SchoolContextUnavailable,
+)
 from aieos.platform.security import UnauthorizedError
 from aieos.platform.security.context import AuthorizationUnavailableError
 
@@ -43,6 +50,7 @@ _READ_DENIED_EXCEPTIONS = (
     ReviewAssignmentConflict,
     ReviewForbidden,
     UnauthorizedError,
+    ClassRefNotAssignable,
 )
 
 
@@ -145,10 +153,13 @@ class GetAssignedReviewService:
                 attestation_row = uow.worksheet_hint_attestations.get_for_version(
                     content_id, version_id
                 )
-                worksheet = materialize_reviewer_worksheet_body(
-                    version.payload.body,
-                    attestation=_attestation_summary(attestation_row),
-                )
+                try:
+                    worksheet = materialize_reviewer_worksheet_body(
+                        version.payload.body,
+                        attestation=_attestation_summary(attestation_row),
+                    )
+                except (ValidationError, ContentPayloadInvalid) as exc:
+                    raise _deny_not_visible() from exc
                 return AssignedReviewReadModel(
                     content_id=content_id,
                     version_id=version_id,
@@ -164,6 +175,10 @@ class GetAssignedReviewService:
                 )
         except _READ_DENIED_EXCEPTIONS as exc:
             raise _deny_not_visible() from exc
+        except SchoolContextContractError as exc:
+            raise SchoolContextUnavailable(
+                "School context authority is unavailable"
+            ) from exc
         except (SchoolContextUnavailable, AuthorizationUnavailableError):
             raise
         except ContentApplicationError:

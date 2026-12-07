@@ -6,7 +6,10 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from tests.domains.content.api.ci03_g1_provenance import CI03_G1_BASELINE_MIGRATION_HEAD
+from tests.domains.content.api.ci03_g1_provenance import (
+    CI03_G1_BASELINE_MIGRATION_HEAD,
+    CI03_G1_BASELINE_OPENAPI_SHA256,
+)
 from tools.release.common import EXPECTED_MIGRATION_HEAD, EXPECTED_OPENAPI_SHA256
 
 
@@ -14,6 +17,12 @@ def _expected_migration_head_for_mode(mode: Mode) -> str:
     if mode == "baseline":
         return CI03_G1_BASELINE_MIGRATION_HEAD
     return EXPECTED_MIGRATION_HEAD
+
+
+def _expected_openapi_sha256_for_mode(mode: Mode) -> str:
+    if mode == "baseline":
+        return CI03_G1_BASELINE_OPENAPI_SHA256
+    return EXPECTED_OPENAPI_SHA256
 
 Mode = Literal["baseline", "candidate"]
 
@@ -282,7 +291,8 @@ def _check_record(record: dict[str, Any], *, mode: Mode, source_sha: str) -> lis
     expected_head = _expected_migration_head_for_mode(mode)
     if record.get("alembic_head") != expected_head:
         errors.append(f"{case}: alembic_head pin mismatch")
-    if record.get("openapi_sha256") != EXPECTED_OPENAPI_SHA256:
+    expected_openapi = _expected_openapi_sha256_for_mode(mode)
+    if record.get("openapi_sha256") != expected_openapi:
         errors.append(f"{case}: openapi_sha256 pin mismatch")
     if record.get("git_head_sha") and record.get("git_head_sha") != source_sha:
         errors.append(f"{case}: git_head_sha must match source_sha")

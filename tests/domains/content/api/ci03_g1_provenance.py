@@ -17,15 +17,30 @@ from tools.release.common import (
     EXPECTED_OPENAPI_SHA256,
     assert_openapi_digest,
     derive_and_validate_migration_head,
+    sha256_file,
 )
 
 CI03_G1_BASELINE_MIGRATION_HEAD = "a360s010005"
+CI03_G1_BASELINE_OPENAPI_SHA256 = (
+    "0061BCF6065FAFA184F196829A87AF98ADEDFCE6B633D45704141A5B48045D22"
+)
 
 
 def expected_migration_head_for_run() -> str:
     if os.environ.get("CI03_G1_BASELINE_MODE") == "1":
         return CI03_G1_BASELINE_MIGRATION_HEAD
     return EXPECTED_MIGRATION_HEAD
+
+
+def expected_openapi_sha256_for_run() -> str:
+    if os.environ.get("CI03_G1_BASELINE_MODE") == "1":
+        return CI03_G1_BASELINE_OPENAPI_SHA256
+    return EXPECTED_OPENAPI_SHA256
+
+
+def openapi_digest_at_repo_root(root: Path) -> str:
+    path = root / "contracts" / "openapi" / "aieos-v1.json"
+    return sha256_file(path)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -112,14 +127,18 @@ def runtime_security_write_denied(runtime_engine: Engine) -> bool:
 def collect_repo_provenance(repo_root: Path | None = None) -> dict[str, Any]:
     root = repo_root or REPO_ROOT
     alembic_head = derive_and_validate_migration_head(root)
-    openapi_sha = assert_openapi_digest(root)
+    if os.environ.get("CI03_G1_BASELINE_MODE") == "1":
+        openapi_sha = openapi_digest_at_repo_root(root)
+        expected_openapi = expected_openapi_sha256_for_run()
+        if openapi_sha != expected_openapi:
+            raise RuntimeError("unexpected baseline openapi digest")
+    else:
+        openapi_sha = assert_openapi_digest(root)
     expected_head = expected_migration_head_for_run()
     if alembic_head != expected_head:
         raise RuntimeError(
             f"unexpected alembic head {alembic_head} (expected {expected_head})"
         )
-    if openapi_sha != EXPECTED_OPENAPI_SHA256:
-        raise RuntimeError("unexpected openapi digest")
     return {
         "alembic_head": alembic_head,
         "openapi_sha256": openapi_sha,
