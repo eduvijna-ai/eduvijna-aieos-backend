@@ -9,10 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from aieos.domains.content.application.audit import api_mutation_audit_provenance
-from aieos.domains.content.application.errors import (
-    ReviewAssignmentForbidden,
-    ReviewForbidden,
-)
+from aieos.domains.content.application.errors import ReviewAssignmentForbidden
 from aieos.domains.content.domain.identities import ContentId, ContentVersionId
 from aieos.domains.teaching.application.errors import ClassRefNotAssignable
 from aieos.platform.events.models import MutationEventContext
