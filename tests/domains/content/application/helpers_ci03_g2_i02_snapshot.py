@@ -61,6 +61,55 @@ _REVIEW_REVOKE_AUDIT = "content.review.revoke"
 
 
 @dataclass(frozen=True, slots=True)
+class WorkflowIntentCounts:
+    workflow_start_intents: int
+    workflow_command_intents: int
+
+
+def capture_workflow_intent_counts(
+    bootstrap_engine: Engine,
+    *,
+    tenant_id: uuid.UUID,
+    content_id: ContentId,
+) -> WorkflowIntentCounts:
+    cid = str(content_id.value)
+    with bootstrap_engine.connect() as conn:
+        workflow_start = int(
+            conn.execute(
+                text(
+                    """
+                    SELECT count(*) FROM workflow.workflow_start_intents
+                    WHERE tenant_id = :tid AND input->>'content_id' = :cid
+                    """
+                ),
+                {"tid": tenant_id, "cid": cid},
+            ).scalar_one()
+        )
+        workflow_command = int(
+            conn.execute(
+                text(
+                    """
+                    SELECT count(*) FROM workflow.workflow_command_intents
+                    WHERE tenant_id = :tid AND payload->>'content_id' = :cid
+                    """
+                ),
+                {"tid": tenant_id, "cid": cid},
+            ).scalar_one()
+        )
+    return WorkflowIntentCounts(
+        workflow_start_intents=workflow_start,
+        workflow_command_intents=workflow_command,
+    )
+
+
+def assert_workflow_intents_unchanged(
+    before: WorkflowIntentCounts, after: WorkflowIntentCounts
+) -> None:
+    assert after.workflow_start_intents == before.workflow_start_intents
+    assert after.workflow_command_intents == before.workflow_command_intents
+
+
+@dataclass(frozen=True, slots=True)
 class DurableEffectSnapshot:
     attestations: int
     decisions: int
