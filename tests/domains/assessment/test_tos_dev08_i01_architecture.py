@@ -156,7 +156,7 @@ class TestI01ArchitectureGuards:
         digest = hashlib.sha256(OPENAPI.read_bytes()).hexdigest().upper()
         assert digest == EXPECTED_OPENAPI_SHA256
         assert digest == (
-    "0061BCF6065FAFA184F196829A87AF98ADEDFCE6B633D45704141A5B48045D22"
+    "04E5AA7690E8BCFFE9DF773962E1488C1A85A42424088983AEF547AF2D832E58"
         )
 
     def test_i01_domain_has_no_audit_or_idempotency_wiring(self) -> None:

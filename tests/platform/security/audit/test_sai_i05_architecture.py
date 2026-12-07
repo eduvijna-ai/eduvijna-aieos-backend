@@ -48,7 +48,7 @@ BOUNDARY_DOC = REPO_ROOT / "docs" / "GCI-I04-NON-PRODUCTION-MUTATION-BOUNDARY.md
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 SNAPSHOT = REPO_ROOT / "contracts" / "openapi" / "aieos-v1.json"
 EXPECTED_OPENAPI_SHA256 = (
-    "0061BCF6065FAFA184F196829A87AF98ADEDFCE6B633D45704141A5B48045D22"
+    "04E5AA7690E8BCFFE9DF773962E1488C1A85A42424088983AEF547AF2D832E58"
 )
 
 _EXPECTED_MIGRATIONS = [
@@ -105,8 +105,11 @@ _MUTATION_INVENTORY: dict[str, str] = {
     "ImportMigratedContentService": "A",
     "AppendWorksheetLearnerHintsContentVersionService": "A",
     "RecordWorksheetLearnerHintAttestationService": "A",
-    "IssueReviewAssignmentService": "B",
-    "RevokeReviewAssignmentService": "B",
+    "IssueReviewAssignmentService": "A",
+    "RevokeReviewAssignmentService": "A",
+    "GetAssignedReviewService": "R",
+    "HttpIssueAssignedReviewService": "B",
+    "HttpRevokeAssignedReviewService": "B",
     "AppendContentVersionService": "B",
     "GetContentService": "R",
     "ListContentsService": "R",
@@ -131,6 +134,8 @@ _WIRED_AUDIT_FILES = {
     "ImportMigratedContentService": "migration_import.py",
     "AppendWorksheetLearnerHintsContentVersionService": "worksheet_hint_append.py",
     "RecordWorksheetLearnerHintAttestationService": "worksheet_hint_attestation_record.py",
+    "IssueReviewAssignmentService": "review_assignment_issue.py",
+    "RevokeReviewAssignmentService": "review_assignment_revoke.py",
 }
 
 _FROZEN_ACTIONS = frozenset(a.value for a in SecurityAuditAction)

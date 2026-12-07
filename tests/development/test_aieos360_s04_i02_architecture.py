@@ -236,4 +236,4 @@ class TestNoPersistenceNoOpenApi:
     def test_openapi_digest_unchanged(self) -> None:
         digest = hashlib.sha256(OPENAPI_SNAPSHOT.read_bytes()).hexdigest().upper()
         assert digest == EXPECTED_OPENAPI_SHA256
-        assert digest == "0061BCF6065FAFA184F196829A87AF98ADEDFCE6B633D45704141A5B48045D22"
+        assert digest == "04E5AA7690E8BCFFE9DF773962E1488C1A85A42424088983AEF547AF2D832E58"

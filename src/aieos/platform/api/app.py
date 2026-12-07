@@ -19,9 +19,20 @@ from aieos.domains.content.application.asset_governance import (
     ValidateVersionAssetGovernanceService,
 )
 from aieos.domains.content.application.create import CreateContentService
+from aieos.domains.content.application.assigned_review_commands import (
+    HttpIssueAssignedReviewService,
+    HttpRevokeAssignedReviewService,
+)
+from aieos.domains.content.application.assigned_review_read import GetAssignedReviewService
 from aieos.domains.content.application.http_append import (
     GetContentVersionService,
     HttpAppendContentVersionService,
+)
+from aieos.domains.content.application.review_assignment_issue import (
+    IssueReviewAssignmentService,
+)
+from aieos.domains.content.application.review_assignment_revoke import (
+    RevokeReviewAssignmentService,
 )
 from aieos.domains.content.application.ports import (
     AIGenerationAuthorizationPort,
@@ -544,6 +555,43 @@ def create_app(
             assignment_bound=assignment_bound,
         )
     )
+    app.state.assignment_bound = assignment_bound
+    app.state.get_assigned_review_service = GetAssignedReviewService(
+        uow_factory,
+        assignment_bound=assignment_bound,
+    )
+    if assignment_bound is not None:
+        issue_core = IssueReviewAssignmentService(
+            uow_factory,
+            assignment_bound.assign_authorization,
+            assignment_bound.review_authorization,
+            assignment_bound.principal_classification,
+            assignment_bound.issuer_class_authority,
+            assignment_bound.reviewer_eligibility,
+            assignment_bound.denial_audit,
+            idempotency_retention=idempotency_retention,
+            clock=assignment_bound.clock,
+        )
+        revoke_core = RevokeReviewAssignmentService(
+            uow_factory,
+            assignment_bound.assign_authorization,
+            assignment_bound.review_authorization,
+            assignment_bound.principal_classification,
+            assignment_bound.issuer_class_authority,
+            assignment_bound.denial_audit,
+            idempotency_retention=idempotency_retention,
+            clock=assignment_bound.clock,
+        )
+        app.state.http_issue_assigned_review_service = HttpIssueAssignedReviewService(
+            issue_core,
+            uow_factory,
+        )
+        app.state.http_revoke_assigned_review_service = HttpRevokeAssignedReviewService(
+            revoke_core
+        )
+    else:
+        app.state.http_issue_assigned_review_service = None
+        app.state.http_revoke_assigned_review_service = None
     app.state.get_teaching_assignment_service = GetTeachingAssignmentService(
         teaching_uow_factory
     )

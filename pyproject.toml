@@ -81,6 +81,7 @@ markers = [
     "ci03_g1_pg18_matrix: CI03-G1 shared PG18 baseline/candidate HTTP matrix (ADR-AIEOS-064 O64-06)",
     "ci03_g2_i01: CI03-G2-I01 reviewer assignment authority foundation (ADR-AIEOS-064 O64-04)",
     "ci03_g2_i02: CI03-G2-I02 assignment-bound attestation and review mutations (ADR-AIEOS-064 O64-05)",
+    "ci03_g3_pg18: CI03-G3 assigned-reviews HTTP/API PG18 evidence (ADR-AIEOS-064 O64-07)",
     "ci03_g1_i01_unit: CI03-G1 GetContentVersionService unit proofs (candidate only)",
     "ci03_g1_i01_fault: CI03-G1 classification fault-injection only (excluded from integrated matrix)",
     "aieos_v1_hint_t2: ADR-063 §5.3 semantic QA + immutable human attestation (PK-HINT-T2)",

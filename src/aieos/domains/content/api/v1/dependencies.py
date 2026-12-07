@@ -7,9 +7,14 @@ from typing import Annotated
 from fastapi import Header, Request
 
 from aieos.domains.content.application.create import CreateContentService
+from aieos.domains.content.application.assigned_review_read import GetAssignedReviewService
 from aieos.domains.content.application.http_append import (
     GetContentVersionService,
     HttpAppendContentVersionService,
+)
+from aieos.domains.content.application.assigned_review_commands import (
+    HttpIssueAssignedReviewService,
+    HttpRevokeAssignedReviewService,
 )
 from aieos.domains.content.application.worksheet_hint_append import (
     AppendWorksheetLearnerHintsContentVersionService,
@@ -154,3 +159,45 @@ def get_teacher_library_version_service(
     request: Request,
 ) -> GetTeacherLibraryVersionService:
     return request.app.state.get_teacher_library_version_service
+
+
+def _require_assignment_bound_services(request: Request) -> None:
+    if request.app.state.assignment_bound is None:
+        from aieos.domains.teaching.application.errors import SchoolContextUnavailable
+
+        raise SchoolContextUnavailable(
+            "Assigned review is not composed in this runtime"
+        )
+
+
+def get_assigned_review_service(request: Request) -> GetAssignedReviewService:
+    _require_assignment_bound_services(request)
+    return request.app.state.get_assigned_review_service
+
+
+def http_issue_assigned_review_service(
+    request: Request,
+) -> HttpIssueAssignedReviewService:
+    _require_assignment_bound_services(request)
+    service = request.app.state.http_issue_assigned_review_service
+    if service is None:
+        from aieos.domains.teaching.application.errors import SchoolContextUnavailable
+
+        raise SchoolContextUnavailable(
+            "Assigned review issue is not composed in this runtime"
+        )
+    return service
+
+
+def http_revoke_assigned_review_service(
+    request: Request,
+) -> HttpRevokeAssignedReviewService:
+    _require_assignment_bound_services(request)
+    service = request.app.state.http_revoke_assigned_review_service
+    if service is None:
+        from aieos.domains.teaching.application.errors import SchoolContextUnavailable
+
+        raise SchoolContextUnavailable(
+            "Assigned review revoke is not composed in this runtime"
+        )
+    return service
