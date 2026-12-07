@@ -166,6 +166,9 @@ _VERSION_GET_RESPONSES = _problem_responses(400, 401, 403, 404, 422, 500, 503)
 _REVIEW_RESPONSES = _problem_responses(
     400, 401, 403, 404, 409, 412, 422, 428, 500, 503
 )
+_ASSIGNED_REVIEW_MUTATION_RESPONSES = _problem_responses(
+    400, 401, 403, 404, 409, 422, 500, 503
+)
 _PUBLISH_RESPONSES = _problem_responses(
     400, 401, 403, 404, 409, 412, 422, 428, 500, 503
 )
@@ -909,7 +912,7 @@ def teacher_os_assigned_review_get(
     status_code=200,
     response_model=IssueAssignedReviewResponse,
     operation_id="teacher_os_assigned_review_issue",
-    responses=_REVIEW_RESPONSES,
+    responses=_ASSIGNED_REVIEW_MUTATION_RESPONSES,
     tags=["teacher-os"],
 )
 def teacher_os_assigned_review_issue(
@@ -950,7 +953,7 @@ def teacher_os_assigned_review_issue(
     status_code=200,
     response_model=RevokeAssignedReviewResponse,
     operation_id="teacher_os_assigned_review_revoke",
-    responses=_REVIEW_RESPONSES,
+    responses=_ASSIGNED_REVIEW_MUTATION_RESPONSES,
     tags=["teacher-os"],
 )
 def teacher_os_assigned_review_revoke(

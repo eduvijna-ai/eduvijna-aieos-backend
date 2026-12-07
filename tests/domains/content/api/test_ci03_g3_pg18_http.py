@@ -25,17 +25,21 @@ from tests.domains.content.api.helpers_ci03_g3 import (
     rsa_material,
     seed_g3_principals,
 )
-from tests.domains.content.application.helpers_ci03_g2_i01 import assignment_bound_deps
 from tests.domains.content.application.helpers_ci03_g2_i02_contention import (
     ContendingContentUowFactory,
+)
+from tests.domains.content.application.helpers_ci03_g2_i02_snapshot import (
+    assignment_valid_until,
 )
 from tests.domains.content.api.helpers_ci03_g3_matrix import (
     coerce_content_id,
     coerce_version_id,
     head_aggregate_revision,
-    run_read_wins_then_http_revoke,
+    HeadHoldingContentUowFactory,
+    run_read_wins_http_then_http_revoke,
     run_revoke_wins_http_read_denied,
 )
+from aieos.domains.content.domain.identities import ReviewAssignmentId
 from tests.domains.education.test_aieos_v1_hint_t1_persistence import FIXED_NOW
 from tests.domains.education.test_aieos_v1_hint_t2 import (
     _hinted_ids_from_version,
@@ -380,13 +384,14 @@ def test_g3_contention_revoke_wins_http_read_denied(
         runtime_engine=ci03_g2_runtime_engine,
         tenant_id=tenant_id,
         owner_id=g3_http_bundle["owner_id"],
-        reviewer_id=g3_http_bundle["reviewer_id"],
         content_id=content_id,
         version_id=version_id,
         assignment_id=assignment_id,
         reviewer_client=reviewer,
         provider=provider,
         clock=lambda: FIXED_NOW,
+        contending=contending,
+        waiter_pid=waiter_pid,
     )
 
 
@@ -403,26 +408,64 @@ def test_g3_contention_read_wins_then_http_revoke(
     provider = development_coherent_school_context_provider(tenant_id=tenant_id)
     provider.set_teacher_class_authority(g3_http_bundle["owner_id"], (CLASS_REF_5A,))
     provider.set_reviewer_class_eligibility(g3_http_bundle["reviewer_id"], (CLASS_REF_5A,))
-    bound = assignment_bound_deps(
+    head_held = threading.Event()
+    release = threading.Event()
+    holder_pid: list[int | None] = [None]
+    contending = threading.Event()
+    waiter_pid: list[int | None] = [None]
+    read_factory = HeadHoldingContentUowFactory(
         ci03_g2_runtime_engine,
-        tenant_id,
-        clock=lambda: FIXED_NOW,
-        school_context_provider=provider,
+        head_held=head_held,
+        release=release,
+        holder_pid=holder_pid,
     )
-    reviewer = g3_client_for(g3_http_bundle, g3_http_bundle["reviewer_id"])
-    run_read_wins_then_http_revoke(
-        bootstrap_engine=ci03_g2_bootstrap_engine,
-        runtime_engine=ci03_g2_runtime_engine,
+    revoke_contend_factory = ContendingContentUowFactory(
+        ci03_g2_runtime_engine,
+        contending=contending,
+        waiter_pid=waiter_pid,
+    )
+    read_app = build_ci03_g3_http_app(
+        ci03_g2_runtime_engine,
         tenant_id=tenant_id,
         owner_id=g3_http_bundle["owner_id"],
-        reviewer_id=g3_http_bundle["reviewer_id"],
+        public_jwk=g3_http_bundle["public_jwk"],
+        school_context_provider=provider,
+        clock=lambda: FIXED_NOW,
+        uow_factory=read_factory,
+    )
+    revoke_app = build_ci03_g3_http_app(
+        ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        owner_id=g3_http_bundle["owner_id"],
+        public_jwk=g3_http_bundle["public_jwk"],
+        school_context_provider=provider,
+        clock=lambda: FIXED_NOW,
+        uow_factory=revoke_contend_factory,
+    )
+    read_client = client_for_principal(
+        read_app,
+        g3_http_bundle["private_key"],
+        tenant_id=tenant_id,
+        principal_id=g3_http_bundle["reviewer_id"],
+    )
+    owner_client = client_for_principal(
+        revoke_app,
+        g3_http_bundle["private_key"],
+        tenant_id=tenant_id,
+        principal_id=g3_http_bundle["owner_id"],
+    )
+    run_read_wins_http_then_http_revoke(
+        bootstrap_engine=ci03_g2_bootstrap_engine,
+        read_client=read_client,
+        owner_client=owner_client,
         content_id=content_id,
         version_id=version_id,
         assignment_id=assignment_id,
-        assignment_bound=bound,
-        reviewer_client=reviewer,
-        provider=provider,
-        clock=lambda: FIXED_NOW,
+        contending=contending,
+        waiter_pid=waiter_pid,
+        head_held=head_held,
+        release=release,
+        holder_pid=holder_pid,
     )
 
 
@@ -483,8 +526,14 @@ def test_g3_expiry_crosses_lock_wait_assigned_read(
     )
     content_id = coerce_content_id(g3_http_bundle["content_id"])
     version_id = coerce_version_id(g3_http_bundle["version_id"])
-    issue_assigned_review_http(owner, content_id, version_id, g3_http_bundle["reviewer_id"])
-    valid_until = clock_at["now"] + timedelta(days=7)
+    assignment_id = issue_assigned_review_http(
+        owner, content_id, version_id, g3_http_bundle["reviewer_id"]
+    )
+    persisted_valid_until = assignment_valid_until(
+        ci03_g2_runtime_engine,
+        tenant_id=tenant_id,
+        assignment_id=ReviewAssignmentId(UUID(assignment_id)),
+    )
 
     blocker_ready = threading.Event()
     release = threading.Event()
@@ -502,9 +551,6 @@ def test_g3_expiry_crosses_lock_wait_assigned_read(
                 locks_acquired=blocker_ready,
                 release=release,
                 blocker_pid=blocker_pid,
-                while_holding=lambda: clock_at.__setitem__(
-                    "now", valid_until + timedelta(seconds=1)
-                ),
             )
         except BaseException as exc:  # noqa: BLE001
             blocker_errors.append(exc)
@@ -525,7 +571,8 @@ def test_g3_expiry_crosses_lock_wait_assigned_read(
         worker_thread = threading.Thread(target=worker, name="expiry-read")
         worker_thread.start()
         assert contending.wait(timeout=30)
-        assert clock_at["now"] > valid_until
+        clock_at["now"] = persisted_valid_until + timedelta(seconds=1)
+        assert clock_at["now"] > persisted_valid_until
         assert_genuine_lock_contention(
             ci03_g2_bootstrap_engine,
             waiter_thread=worker_thread,

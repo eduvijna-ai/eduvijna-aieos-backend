@@ -22,12 +22,23 @@ from tests.domains.content.api.helpers_ci03_g3 import (
     g3_client_for,
     issue_assigned_review_http,
 )
-from tests.domains.content.api.helpers_ci03_g3_matrix import active_assignment_count
+from tests.domains.content.api.helpers_ci03_g3_matrix import (
+    issuance_count,
+    revocation_count,
+    slot_active_assignment_id,
+)
+from tests.domains.assessment.helpers_dev08_i02 import MutableSchoolContextClassReader
+from aieos.domains.content.application.ports import (
+    CONTENT_REVIEW_ASSIGN,
+    CONTENT_REVIEW_DECIDE,
+    CONTENT_REVIEW_SUBMIT,
+)
 from tests.domains.content.application.helpers_ci03_g2_i01 import (
     seed_worksheet_in_review_governed,
 )
 from tests.domains.education.test_aieos_v1_hint_t1_persistence import FIXED_NOW
 from tests.platform.security.authorization.helpers import (
+    revoke_grant,
     revoke_membership,
     seed_principal,
 )
@@ -46,11 +57,18 @@ MATRIX_CASES = (
     "issuer_kind_workload_read",
     "reviewer_kind_workload_read",
     "reviewer_membership_revoked_read",
+    "issuer_membership_revoked_read",
+    "issuer_assign_grant_revoked_issue",
+    "issuer_submit_grant_revoked_issue",
+    "reviewer_decide_grant_revoked_read",
+    "unavailable_school_context_reader",
+    "owner_self_assigned_read_404",
     "reviewer_cannot_issue",
     "reviewer_cannot_revoke",
     "stale_revoke_wrong_assignment",
     "assigned_read_anonymous",
     "issue_missing_idempotency_key",
+    "revoke_idempotent_replay",
     "superseded_assignment_reissue",
 )
 
@@ -195,6 +213,7 @@ def test_g3_security_matrix(
             headers=hdr({}),
         )
         assert response.status_code == 404
+        assert response.headers.get("Cache-Control") == "no-store"
         return
 
     if case_id == "reviewer_suspended_read":
@@ -212,7 +231,9 @@ def test_g3_security_matrix(
             f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
             headers=hdr({}),
         )
-        assert response.status_code == 404
+        assert response.status_code == 403
+        assert problem_code(response) == "forbidden"
+        assert response.headers.get("Cache-Control") == "no-store"
         return
 
     if case_id == "issuer_kind_workload_read":
@@ -253,7 +274,129 @@ def test_g3_security_matrix(
             f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
             headers=hdr({}),
         )
+        assert response.status_code == 403
+        assert problem_code(response) == "forbidden"
+        assert response.headers.get("Cache-Control") == "no-store"
+        return
+
+    if case_id == "issuer_membership_revoked_read":
+        issue_assigned_review_http(
+            owner, content_id, version_id, g3_http_bundle["reviewer_id"]
+        )
+        revoke_membership(
+            ci03_g2_bootstrap_engine, tenant_id=tenant_id, principal_id=g3_owner
+        )
+        hdr = reviewer._g3_hdr  # type: ignore[attr-defined]
+        response = reviewer.get(
+            f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
+            headers=hdr({}),
+        )
         assert response.status_code == 404
+        return
+
+    if case_id == "issuer_assign_grant_revoked_issue":
+        revoke_grant(
+            ci03_g2_bootstrap_engine,
+            tenant_id=tenant_id,
+            principal_id=g3_owner,
+            capability=CONTENT_REVIEW_ASSIGN,
+        )
+        hdr = owner._g3_hdr  # type: ignore[attr-defined]
+        response = owner.post(
+            f"/api/v1/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/issue-assigned-review",
+            json={"reviewer_principal_id": str(g3_reviewer)},
+            headers=hdr({}),
+        )
+        assert response.status_code == 403
+        assert problem_code(response) == "forbidden"
+        assert slot_active_assignment_id(
+            ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
+        ) is None
+        return
+
+    if case_id == "issuer_submit_grant_revoked_issue":
+        revoke_grant(
+            ci03_g2_bootstrap_engine,
+            tenant_id=tenant_id,
+            principal_id=g3_owner,
+            capability=CONTENT_REVIEW_SUBMIT,
+        )
+        hdr = owner._g3_hdr  # type: ignore[attr-defined]
+        response = owner.post(
+            f"/api/v1/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/issue-assigned-review",
+            json={"reviewer_principal_id": str(g3_reviewer)},
+            headers=hdr({}),
+        )
+        assert response.status_code == 403
+        assert problem_code(response) == "forbidden"
+        assert slot_active_assignment_id(
+            ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
+        ) is None
+        return
+
+    if case_id == "reviewer_decide_grant_revoked_read":
+        issue_assigned_review_http(
+            owner, content_id, version_id, g3_http_bundle["reviewer_id"]
+        )
+        revoke_grant(
+            ci03_g2_bootstrap_engine,
+            tenant_id=tenant_id,
+            principal_id=g3_reviewer,
+            capability=CONTENT_REVIEW_DECIDE,
+        )
+        hdr = reviewer._g3_hdr  # type: ignore[attr-defined]
+        response = reviewer.get(
+            f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
+            headers=hdr({}),
+        )
+        assert response.status_code == 403
+        assert problem_code(response) == "forbidden"
+        return
+
+    if case_id == "unavailable_school_context_reader":
+        reader = MutableSchoolContextClassReader(
+            tenant_id=tenant_id,
+            teacher_principal_id=g3_owner,
+            class_refs=(CLASS_REF_5A,),
+        )
+        reader.raise_unavailable = True
+        app = build_ci03_g3_http_app(
+            ci03_g2_runtime_engine,
+            tenant_id=tenant_id,
+            owner_id=g3_owner,
+            public_jwk=g3_http_bundle["public_jwk"],
+            school_context_class_reader=reader,
+            clock=lambda: FIXED_NOW,
+        )
+        o_client = client_for_principal(
+            app, g3_http_bundle["private_key"], tenant_id=tenant_id, principal_id=g3_owner
+        )
+        issue_assigned_review_http(
+            o_client, content_id, version_id, g3_http_bundle["reviewer_id"]
+        )
+        r_client = client_for_principal(
+            app, g3_http_bundle["private_key"], tenant_id=tenant_id, principal_id=g3_reviewer
+        )
+        hdr = r_client._g3_hdr  # type: ignore[attr-defined]
+        response = r_client.get(
+            f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
+            headers=hdr({}),
+        )
+        assert response.status_code == 503
+        assert response.headers.get("Cache-Control") == "no-store"
+        return
+
+    if case_id == "owner_self_assigned_read_404":
+        issue_assigned_review_http(
+            owner, content_id, version_id, g3_http_bundle["reviewer_id"]
+        )
+        hdr = owner._g3_hdr  # type: ignore[attr-defined]
+        response = owner.get(
+            f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
+            headers=hdr({}),
+        )
+        assert response.status_code == 404
+        assert response.headers.get("Cache-Control") == "no-store"
         return
 
     if case_id == "reviewer_cannot_issue":
@@ -264,12 +407,12 @@ def test_g3_security_matrix(
             headers=hdr({}),
         )
         assert response.status_code in {403, 404}
-        assert active_assignment_count(
-            ci03_g2_bootstrap_engine,
-            tenant_id=tenant_id,
-            content_id=content_id,
-            version_id=version_id,
-        ) == 0
+        assert (
+            slot_active_assignment_id(
+                ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
+            )
+            is None
+        )
         return
 
     if case_id == "reviewer_cannot_revoke":
@@ -283,15 +426,12 @@ def test_g3_security_matrix(
             headers=hdr({}),
         )
         assert response.status_code in {403, 404}
-        assert (
-            active_assignment_count(
-                ci03_g2_bootstrap_engine,
-                tenant_id=tenant_id,
-                content_id=content_id,
-                version_id=version_id,
-            )
-            == 1
+        active = slot_active_assignment_id(
+            ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
         )
+        assert active is not None
+        assert str(active) == assignment_id
+        assert revocation_count(ci03_g2_bootstrap_engine, assignment_id=assignment_id) == 0
         return
 
     if case_id == "stale_revoke_wrong_assignment":
@@ -331,8 +471,41 @@ def test_g3_security_matrix(
             json={"reviewer_principal_id": str(g3_reviewer)},
             headers=base,
         )
-        assert response.status_code == 422
+        assert response.status_code == 400
+        assert problem_code(response) == "idempotency_key_required"
         assert response.headers.get("Cache-Control") == "no-store"
+        return
+
+    if case_id == "revoke_idempotent_replay":
+        assignment_id = issue_assigned_review_http(
+            owner, content_id, version_id, g3_http_bundle["reviewer_id"]
+        )
+        hdr = owner._g3_hdr  # type: ignore[attr-defined]
+        key = f"revoke-replay-{uuid.uuid7()}"
+        first = owner.post(
+            f"/api/v1/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/revoke-assigned-review",
+            json={"assignment_id": assignment_id},
+            headers=hdr({"Idempotency-Key": key}),
+        )
+        second = owner.post(
+            f"/api/v1/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/revoke-assigned-review",
+            json={"assignment_id": assignment_id},
+            headers=hdr({"Idempotency-Key": key}),
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert issuance_count(
+            ci03_g2_bootstrap_engine,
+            tenant_id=tenant_id,
+            assignment_id=assignment_id,
+        ) == 1
+        assert revocation_count(ci03_g2_bootstrap_engine, assignment_id=assignment_id) == 1
+        assert (
+            slot_active_assignment_id(
+                ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
+            )
+            is None
+        )
         return
 
     if case_id == "superseded_assignment_reissue":
@@ -354,7 +527,12 @@ def test_g3_security_matrix(
             json={"assignment_id": first},
             headers=hdr({"Idempotency-Key": f"stale-first-{uuid.uuid7()}"}),
         )
-        assert stale.status_code in {403, 404, 409}
+        assert stale.status_code == 200
+        assert slot_active_assignment_id(
+            ci03_g2_bootstrap_engine, content_id=content_id, version_id=version_id
+        ) == UUID(second)
+        assert revocation_count(ci03_g2_bootstrap_engine, assignment_id=first) == 1
+        assert revocation_count(ci03_g2_bootstrap_engine, assignment_id=second) == 0
         r_hdr = reviewer._g3_hdr  # type: ignore[attr-defined]
         active = reviewer.get(
             f"/api/v1/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",

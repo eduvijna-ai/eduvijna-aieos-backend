@@ -38,6 +38,8 @@ _MUTATION_IDEMPOTENCY_IDS = {
     "learning_attempt_submit",
     "assessment_learner_evaluation_ensure",
     "assessment_assignment_evaluations_ensure",
+    "teacher_os_assigned_review_issue",
+    "teacher_os_assigned_review_revoke",
 }
 _IF_MATCH_OPERATION_IDS = {
     "content_version_append",
@@ -88,6 +90,20 @@ _GET_OPERATION_IDS = {
     "principal_os_school_intelligence_get",
     "parent_os_home_get",
     "parent_os_child_get",
+    "teacher_os_assigned_review_get",
+}
+
+_ASSIGNED_REVIEW_OPERATION_IDS = {
+    "teacher_os_assigned_review_get",
+    "teacher_os_assigned_review_issue",
+    "teacher_os_assigned_review_revoke",
+}
+
+_CACHE_CONTROL_NO_STORE_HEADER = {
+    "description": (
+        "Assigned-review responses are private reviewer material and must not be cached"
+    ),
+    "schema": {"type": "string", "enum": ["no-store"]},
 }
 
 _IDEMPOTENCY_PARAM = {
@@ -200,6 +216,8 @@ def build_openapi(app: FastAPI) -> dict[str, Any]:
                     continue
                 headers = response.setdefault("headers", {})
                 headers.update(_CONTEXT_HEADERS)
+                if operation_id in _ASSIGNED_REVIEW_OPERATION_IDS:
+                    headers["Cache-Control"] = _CACHE_CONTROL_NO_STORE_HEADER
                 if status in {"200", "201"} and operation_id in {
                     "content_create",
                     "content_get",
@@ -226,6 +244,7 @@ def build_openapi(app: FastAPI) -> dict[str, Any]:
                     "learning_attempt_get",
                     "learning_attempt_save_responses",
                     "learning_attempt_submit",
+                    "teacher_os_assigned_review_get",
                 }:
                     headers["ETag"] = {
                         "description": "Opaque aggregate revision validator",

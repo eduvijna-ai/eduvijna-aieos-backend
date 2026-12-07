@@ -124,6 +124,7 @@ def build_ci03_g3_http_app(
     owner_id: UUID,
     public_jwk: dict[str, Any],
     school_context_provider: DevelopmentCoherentSchoolContextProvider | None = None,
+    school_context_class_reader: MutableSchoolContextClassReader | None = None,
     clock=None,
     compose_assignment_bound: bool = True,
     assignment_bound: Any | None = None,
@@ -135,15 +136,21 @@ def build_ci03_g3_http_app(
         AuthRuntimeConfig(issuer=ISSUER, audience=AUDIENCE, jwks_uri=JWKS_URI),
         jwk_client=_StaticJwkClient(public_jwk),
     )
-    provider = school_context_provider or development_coherent_school_context_provider(
-        tenant_id=tenant_id
-    )
-    provider.set_teacher_class_authority(owner_id, (CLASS_REF_5A,))
+    if school_context_provider is None:
+        provider = development_coherent_school_context_provider(tenant_id=tenant_id)
+        provider.set_teacher_class_authority(owner_id, (CLASS_REF_5A,))
+        teacher_class_refs = (CLASS_REF_5A,)
+    else:
+        provider = school_context_provider
+        teacher_class_refs = tuple(
+            item.class_ref
+            for item in provider.list_assignable_classes(tenant_id, owner_id)
+        )
     class_authority = SchoolContextClassAuthorityService(provider)
-    reader = MutableSchoolContextClassReader(
+    reader = school_context_class_reader or MutableSchoolContextClassReader(
         tenant_id=tenant_id,
         teacher_principal_id=owner_id,
-        class_refs=(CLASS_REF_5A,),
+        class_refs=teacher_class_refs,
     )
     if compose_assignment_bound:
         bound = assignment_bound or assignment_bound_deps(

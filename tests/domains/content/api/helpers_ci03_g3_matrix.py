@@ -11,17 +11,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from aieos.domains.content.application.assigned_review_read import GetAssignedReviewService
 from aieos.domains.content.application.audit import api_mutation_audit_provenance
 from aieos.domains.content.domain.identities import (
     ContentId,
     ContentVersionId,
     ReviewAssignmentId,
 )
-from aieos.domains.content.infrastructure.persistence.uow import (
-    SqlAlchemyContentUnitOfWork,
-    SqlAlchemyContentUnitOfWorkFactory,
-)
+from aieos.domains.content.infrastructure.persistence.uow import SqlAlchemyContentUnitOfWork
 from aieos.platform.events.models import MutationEventContext
 from tests.domains.content.application.helpers_ci03_g2_i02_contention import (
     ContendingContentUowFactory,
@@ -29,8 +25,6 @@ from tests.domains.content.application.helpers_ci03_g2_i02_contention import (
     run_two_party_contention,
     SlotHoldingContentUowFactory,
 )
-from tests.domains.learning.helpers_aieos_v1_hint_b_r2 import assert_genuine_lock_contention
-
 # Chief traceability: #82 invariant -> executed G3 test id or credited G2 baseline.
 G3_HTTP_TRACEABILITY: tuple[tuple[str, str], ...] = (
     ("issue_get_attest_approve_publish", "test_g3_http_issue_get_attest_approve_publish"),
@@ -51,12 +45,19 @@ G3_HTTP_TRACEABILITY: tuple[tuple[str, str], ...] = (
     ("reviewer_suspended_read", "test_g3_security_matrix[reviewer_suspended_read]"),
     ("issuer_workload_read", "test_g3_security_matrix[issuer_kind_workload_read]"),
     ("reviewer_workload_read", "test_g3_security_matrix[reviewer_kind_workload_read]"),
+    ("issuer_membership_revoked_read", "test_g3_security_matrix[issuer_membership_revoked_read]"),
     ("reviewer_membership_revoked", "test_g3_security_matrix[reviewer_membership_revoked_read]"),
+    ("issuer_assign_capability_revoked", "test_g3_security_matrix[issuer_assign_grant_revoked_issue]"),
+    ("issuer_submit_capability_revoked", "test_g3_security_matrix[issuer_submit_grant_revoked_issue]"),
+    ("reviewer_decide_capability_revoked", "test_g3_security_matrix[reviewer_decide_grant_revoked_read]"),
+    ("unavailable_school_context", "test_g3_security_matrix[unavailable_school_context_reader]"),
+    ("owner_self_assigned_read_404", "test_g3_security_matrix[owner_self_assigned_read_404]"),
     ("issue_unauthorized_reviewer", "test_g3_security_matrix[reviewer_cannot_issue]"),
     ("revoke_unauthorized_reviewer", "test_g3_security_matrix[reviewer_cannot_revoke]"),
     ("stale_revoke_assignment_id", "test_g3_security_matrix[stale_revoke_wrong_assignment]"),
+    ("revoke_replay_idempotency", "test_g3_security_matrix[revoke_idempotent_replay]"),
     ("assigned_anonymous_401", "test_g3_security_matrix[assigned_read_anonymous]"),
-    ("issue_missing_idempotency_422", "test_g3_security_matrix[issue_missing_idempotency_key]"),
+    ("issue_missing_idempotency_400", "test_g3_security_matrix[issue_missing_idempotency_key]"),
     ("contention_revoke_wins", "test_g3_contention_revoke_wins_http_read_denied"),
     ("contention_read_wins", "test_g3_contention_read_wins_then_http_revoke"),
     ("expiry_crosses_lock_wait", "test_g3_expiry_crosses_lock_wait_assigned_read"),
@@ -81,36 +82,80 @@ def coerce_version_id(value: ContentVersionId | UUID) -> ContentVersionId:
 def head_aggregate_revision(
     runtime_engine: Engine, *, tenant_id: UUID, content_id: ContentId | UUID
 ) -> int:
-    cid = coerce_content_id(content_id)
-    with SqlAlchemyContentUnitOfWorkFactory(runtime_engine)(tenant_id) as uow:
-        head = uow.contents.get_head(cid)
-        assert head is not None
-        return int(head.aggregate_revision)
+    cid = coerce_content_id(content_id).value
+    with runtime_engine.connect() as conn:
+        conn.execute(
+            text("SELECT set_config('aieos.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+        return int(
+            conn.execute(
+                text(
+                    """
+                    SELECT aggregate_revision FROM content.contents
+                    WHERE content_id = :cid
+                    """
+                ),
+                {"cid": cid},
+            ).scalar_one()
+        )
 
 
-def active_assignment_count(
+def slot_active_assignment_id(
+    bootstrap_engine: Engine,
+    *,
+    content_id: ContentId | UUID,
+    version_id: ContentVersionId | UUID,
+) -> UUID | None:
+    cid = coerce_content_id(content_id).value
+    vid = coerce_version_id(version_id).value
+    with bootstrap_engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT active_assignment_id
+                FROM content.review_current_assignments
+                WHERE content_id = :cid AND version_id = :vid
+                """
+            ),
+            {"cid": cid, "vid": vid},
+        ).scalar_one_or_none()
+        return UUID(str(row)) if row is not None else None
+
+
+def issuance_count(
     bootstrap_engine: Engine,
     *,
     tenant_id: UUID,
-    content_id: ContentId | UUID,
-    version_id: ContentVersionId | UUID,
+    assignment_id: UUID | str,
 ) -> int:
-    cid = coerce_content_id(content_id).value
-    vid = coerce_version_id(version_id).value
+    aid = str(assignment_id)
     with bootstrap_engine.connect() as conn:
         return int(
             conn.execute(
                 text(
                     """
-                    SELECT count(*)
-                    FROM content.review_assignments
-                    WHERE tenant_id = :tid
-                      AND content_id = :cid
-                      AND version_id = :vid
-                      AND revoked_at IS NULL
+                    SELECT count(*) FROM content.review_assignment_issuances
+                    WHERE tenant_id = :tid AND assignment_id = :aid
                     """
                 ),
-                {"tid": tenant_id, "cid": cid, "vid": vid},
+                {"tid": tenant_id, "aid": aid},
+            ).scalar_one()
+        )
+
+
+def revocation_count(bootstrap_engine: Engine, *, assignment_id: UUID | str) -> int:
+    aid = str(assignment_id)
+    with bootstrap_engine.connect() as conn:
+        return int(
+            conn.execute(
+                text(
+                    """
+                    SELECT count(*) FROM content.review_assignment_revocations
+                    WHERE assignment_id = :aid
+                    """
+                ),
+                {"aid": aid},
             ).scalar_one()
         )
 
@@ -152,7 +197,9 @@ class _HeadHoldingContentUow(SqlAlchemyContentUnitOfWork):
         return self
 
 
-class _HeadHoldingContentUowFactory:
+class HeadHoldingContentUowFactory:
+    """Factory wiring HTTP GET assigned-read head-lock contention."""
+
     def __init__(
         self,
         engine: Engine,
@@ -181,6 +228,7 @@ def _event_context(principal_id: UUID) -> MutationEventContext:
         correlation_id=uuid.uuid7(),
         causation_id=uuid.uuid7(),
         actor_principal_id=principal_id,
+        effective_actor_id=principal_id,
     )
 
 
@@ -190,23 +238,22 @@ def run_revoke_wins_http_read_denied(
     runtime_engine: Engine,
     tenant_id: UUID,
     owner_id: UUID,
-    reviewer_id: UUID,
     content_id: ContentId | UUID,
     version_id: ContentVersionId | UUID,
     assignment_id: str,
     reviewer_client: TestClient,
     provider: Any,
     clock: Any,
+    contending: threading.Event,
+    waiter_pid: list[int | None],
 ) -> None:
     """Governed revoke holds slot; HTTP assigned-read contends then returns hidden 404."""
     cid = coerce_content_id(content_id)
     vid = coerce_version_id(version_id)
     aid = ReviewAssignmentId(UUID(assignment_id))
     slot_held = threading.Event()
-    contending = threading.Event()
     release = threading.Event()
     holder_pid: list[int | None] = [None]
-    waiter_pid: list[int | None] = [None]
     hold_factory = SlotHoldingContentUowFactory(
         runtime_engine,
         slot_held=slot_held,
@@ -221,6 +268,7 @@ def run_revoke_wins_http_read_denied(
         provider=provider,
     )
     waiter_status: list[int] = []
+    worker_errors: list[BaseException] = []
 
     def holder() -> None:
         revoke.revoke(
@@ -235,12 +283,16 @@ def run_revoke_wins_http_read_denied(
         )
 
     def waiter() -> None:
-        hdr = reviewer_client._g3_hdr  # type: ignore[attr-defined]
-        response = reviewer_client.get(
-            f"/api/v1/teacher-os/assigned-reviews/{cid}/versions/{vid}",
-            headers=hdr({}),
-        )
-        waiter_status.append(response.status_code)
+        try:
+            hdr = reviewer_client._g3_hdr  # type: ignore[attr-defined]
+            response = reviewer_client.get(
+                f"/api/v1/teacher-os/assigned-reviews/{cid}/versions/{vid}",
+                headers=hdr({}),
+            )
+            waiter_status.append(response.status_code)
+        except BaseException as exc:  # noqa: BLE001
+            worker_errors.append(exc)
+            raise
 
     run_two_party_contention(
         observer_engine=bootstrap_engine,
@@ -252,119 +304,69 @@ def run_revoke_wins_http_read_denied(
         waiter_pid=waiter_pid,
         release=release,
     )
+    if worker_errors:
+        raise worker_errors[0]
     assert waiter_status == [404]
 
 
-def run_read_wins_then_http_revoke(
+def run_read_wins_http_then_http_revoke(
     *,
     bootstrap_engine: Engine,
-    runtime_engine: Engine,
-    tenant_id: UUID,
-    owner_id: UUID,
-    reviewer_id: UUID,
+    read_client: TestClient,
+    owner_client: TestClient,
     content_id: ContentId | UUID,
     version_id: ContentVersionId | UUID,
     assignment_id: str,
-    assignment_bound: Any,
-    reviewer_client: TestClient,
-    provider: Any,
-    clock: Any,
-) -> None:
-    """Assigned read holds head; HTTP revoke waits; post-revoke assigned GET denies."""
+    contending: threading.Event,
+    waiter_pid: list[int | None],
+    head_held: threading.Event,
+    release: threading.Event,
+    holder_pid: list[int | None],
+) -> dict[str, Any]:
+    """HTTP assigned-read holds head; HTTP revoke waits; returns materialized GET payload metadata."""
     cid = coerce_content_id(content_id)
     vid = coerce_version_id(version_id)
-    head_held = threading.Event()
-    contending = threading.Event()
-    release = threading.Event()
-    holder_pid: list[int | None] = [None]
-    waiter_pid: list[int | None] = [None]
-    head_factory = _HeadHoldingContentUowFactory(
-        runtime_engine,
-        head_held=head_held,
-        release=release,
-        holder_pid=holder_pid,
-    )
-    read_service = GetAssignedReviewService(
-        head_factory,
-        assignment_bound=assignment_bound,
-    )
-    contending_factory = ContendingContentUowFactory(
-        runtime_engine,
-        contending=contending,
-        waiter_pid=waiter_pid,
-    )
-    revoke = revoke_service_with_factory(
-        runtime_engine,
-        tenant_id,
-        uow_factory=contending_factory,
-        clock=clock,
-        provider=provider,
-    )
-    holder_errors: list[BaseException] = []
-    revoke_errors: list[BaseException] = []
+    holder_payload: dict[str, Any] = {}
+    revoke_status: list[int] = []
 
     def holder() -> None:
-        try:
-            read_service.get(
-                tenant_id,
-                reviewer_id,
-                effective_actor_id=reviewer_id,
-                content_id=cid,
-                version_id=vid,
-            )
-        except BaseException as exc:  # noqa: BLE001
-            holder_errors.append(exc)
-            raise
+        hdr = read_client._g3_hdr  # type: ignore[attr-defined]
+        response = read_client.get(
+            f"/api/v1/teacher-os/assigned-reviews/{cid}/versions/{vid}",
+            headers=hdr({}),
+        )
+        holder_payload["status"] = response.status_code
+        if response.status_code == 200:
+            body = response.json()
+            holder_payload["assignment_id"] = body.get("assignment_id")
 
     def waiter() -> None:
-        try:
-            revoke.revoke(
-                tenant_id,
-                owner_id,
-                content_id=cid,
-                version_id=vid,
-                assignment_id=ReviewAssignmentId(UUID(assignment_id)),
-                idempotency_key=f"g3-contend-revoke2-{uuid.uuid7()}",
-                event_context=_event_context(owner_id),
-                audit_provenance=api_mutation_audit_provenance(owner_id),
-            )
-        except BaseException as exc:  # noqa: BLE001
-            revoke_errors.append(exc)
-            raise
-
-    holder_thread = threading.Thread(target=holder, name="g3-read-holder")
-    waiter_thread: threading.Thread | None = None
-    try:
-        holder_thread.start()
-        assert head_held.wait(timeout=30.0)
-        waiter_thread = threading.Thread(target=waiter, name="g3-revoke-waiter")
-        waiter_thread.start()
-        assert contending.wait(timeout=30.0)
-        assert_genuine_lock_contention(
-            bootstrap_engine,
-            waiter_thread=waiter_thread,
-            waiter_pid=waiter_pid[0],
-            holder_pid=holder_pid[0],
-            locks_held=head_held,
-            release=release,
+        hdr = owner_client._g3_hdr  # type: ignore[attr-defined]
+        response = owner_client.post(
+            f"/api/v1/teacher-os/review-queue/{cid}/versions/{vid}/actions/revoke-assigned-review",
+            json={"assignment_id": assignment_id},
+            headers=hdr({}),
         )
-    finally:
-        release.set()
-        holder_thread.join(timeout=30.0)
-        if waiter_thread is not None:
-            waiter_thread.join(timeout=30.0)
-        assert not holder_thread.is_alive()
-        if waiter_thread is not None:
-            assert not waiter_thread.is_alive()
+        revoke_status.append(response.status_code)
 
-    if holder_errors:
-        raise holder_errors[0]
-    if revoke_errors:
-        raise revoke_errors[0]
-
-    hdr = reviewer_client._g3_hdr  # type: ignore[attr-defined]
-    after = reviewer_client.get(
+    run_two_party_contention(
+        observer_engine=bootstrap_engine,
+        holder_worker=holder,
+        waiter_worker=waiter,
+        slot_held=head_held,
+        contending=contending,
+        holder_pid=holder_pid,
+        waiter_pid=waiter_pid,
+        release=release,
+        locks_held=head_held,
+    )
+    assert holder_payload.get("status") == 200
+    assert holder_payload.get("assignment_id") == assignment_id
+    assert revoke_status == [200]
+    hdr = read_client._g3_hdr  # type: ignore[attr-defined]
+    after = read_client.get(
         f"/api/v1/teacher-os/assigned-reviews/{cid}/versions/{vid}",
         headers=hdr({}),
     )
     assert after.status_code == 404
+    return holder_payload
