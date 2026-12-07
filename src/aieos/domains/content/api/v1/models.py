@@ -274,3 +274,98 @@ class TeacherLibraryListResponse(BaseModel):
 
     items: list[TeacherLibraryItemResponse]
     next_cursor: str | None
+
+
+class IssueAssignedReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewer_principal_id: UUID
+
+
+class RevokeAssignedReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignment_id: UUID
+
+
+class IssueAssignedReviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignment_id: UUID
+    content_id: UUID
+    version_id: UUID
+    reviewer_principal_id: UUID
+    valid_until: datetime
+
+
+class RevokeAssignedReviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignment_id: UUID
+    content_id: UUID
+    version_id: UUID
+
+
+class AssignedReviewQuestionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1)
+    prompt: str = Field(min_length=1)
+    question_type: str = Field(min_length=1)
+    options: list[str] = Field(default_factory=list)
+    answer: str = Field(min_length=1)
+    explanation: str = Field(min_length=1)
+    learner_hint: str | None = None
+
+
+class AssignedReviewQaAssessmentResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1)
+    hard_block_clear: StrictBool
+    flags: list[str] = Field(default_factory=list)
+
+
+class AssignedReviewAttestationOutcomeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1)
+    hard_block_clear: StrictBool
+    human_review_pass: StrictBool
+
+
+class AssignedReviewAttestationSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attestation_id: UUID
+    payload_digest: str = Field(min_length=64, max_length=64)
+    qa_policy_version: str = Field(min_length=1)
+    per_question_outcomes: list[AssignedReviewAttestationOutcomeResponse] = Field(
+        min_length=1
+    )
+
+
+class AssignedReviewWorksheetResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1)
+    instructions: str = Field(min_length=1)
+    questions: list[AssignedReviewQuestionResponse] = Field(min_length=1)
+    qa_assessments: list[AssignedReviewQaAssessmentResponse] = Field(default_factory=list)
+    attestation: AssignedReviewAttestationSummaryResponse | None = None
+
+
+class AssignedReviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_id: UUID
+    version_id: UUID
+    assignment_id: UUID
+    reviewer_principal_id: UUID
+    issuer_principal_id: UUID
+    valid_until: datetime
+    stewardship_state: str = Field(min_length=1)
+    aggregate_revision: int = Field(ge=0)
+    schema_id: str = Field(min_length=1)
+    schema_version: Annotated[StrictInt, Field(ge=1)]
+    worksheet: AssignedReviewWorksheetResponse

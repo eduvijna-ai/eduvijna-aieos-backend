@@ -15,7 +15,10 @@ from aieos.domains.content.api.v1.dependencies import (
     get_content_version_service,
     get_teacher_library_item_service,
     get_teacher_library_version_service,
+    get_assigned_review_service,
     get_teacher_review_queue_item_service,
+    http_issue_assigned_review_service,
+    http_revoke_assigned_review_service,
     http_append_service,
     list_contents_service,
     list_teacher_library_service,
@@ -26,6 +29,12 @@ from aieos.domains.content.api.v1.dependencies import (
     review_command_service,
 )
 from aieos.domains.content.api.v1.models import (
+    AssignedReviewAttestationOutcomeResponse,
+    AssignedReviewAttestationSummaryResponse,
+    AssignedReviewQaAssessmentResponse,
+    AssignedReviewQuestionResponse,
+    AssignedReviewResponse,
+    AssignedReviewWorksheetResponse,
     ContentCreateRequest,
     ContentListResponse,
     ContentPublishRequest,
@@ -43,11 +52,21 @@ from aieos.domains.content.api.v1.models import (
     TeacherLibraryVersionResponse,
     TeacherReviewQueueDetailResponse,
     TeacherReviewQueueItemResponse,
+    IssueAssignedReviewRequest,
+    IssueAssignedReviewResponse,
+    RevokeAssignedReviewRequest,
+    RevokeAssignedReviewResponse,
     TeacherReviewQueueListResponse,
     WorksheetLearnerHintAttestationRecordRequest,
     WorksheetLearnerHintAttestationRecordResponse,
     WorksheetLearnerHintVersionAppendRequest,
 )
+from aieos.domains.content.application.assigned_review_commands import (
+    HttpIssueAssignedReviewService,
+    HttpRevokeAssignedReviewService,
+)
+from aieos.domains.content.application.assigned_review_models import AssignedReviewReadModel
+from aieos.domains.content.application.assigned_review_read import GetAssignedReviewService
 from aieos.domains.content.application.create import CreateContentService
 from aieos.domains.content.application.audit import api_mutation_audit_provenance
 from aieos.domains.content.application.errors import InvalidContentRequest
@@ -99,6 +118,7 @@ from aieos.domains.content.domain.identities import (
     AggregateRevision,
     ContentId,
     ContentVersionId,
+    ReviewAssignmentId,
 )
 from aieos.platform.api.etag import encode_revision_etag
 from aieos.platform.api.idempotency_key import parse_idempotency_key
@@ -145,6 +165,9 @@ _APPEND_RESPONSES = _problem_responses(
 _VERSION_GET_RESPONSES = _problem_responses(400, 401, 403, 404, 422, 500, 503)
 _REVIEW_RESPONSES = _problem_responses(
     400, 401, 403, 404, 409, 412, 422, 428, 500, 503
+)
+_ASSIGNED_REVIEW_MUTATION_RESPONSES = _problem_responses(
+    400, 401, 403, 404, 409, 422, 500, 503
 )
 _PUBLISH_RESPONSES = _problem_responses(
     400, 401, 403, 404, 409, 412, 422, 428, 500, 503
@@ -796,6 +819,172 @@ def teacher_os_review_queue_get(
     )
     response.headers["ETag"] = encode_revision_etag(int(model.aggregate_revision))
     return _to_queue_detail(model)
+
+
+def _assigned_review_no_store(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+def _to_assigned_review_response(model: AssignedReviewReadModel) -> AssignedReviewResponse:
+    worksheet = model.worksheet
+    attestation = None
+    if worksheet.attestation is not None:
+        attestation = AssignedReviewAttestationSummaryResponse(
+            attestation_id=UUID(worksheet.attestation.attestation_id),
+            payload_digest=worksheet.attestation.payload_digest,
+            qa_policy_version=worksheet.attestation.qa_policy_version,
+            per_question_outcomes=[
+                AssignedReviewAttestationOutcomeResponse(
+                    question_id=outcome.question_id,
+                    hard_block_clear=outcome.hard_block_clear,
+                    human_review_pass=outcome.human_review_pass,
+                )
+                for outcome in worksheet.attestation.per_question_outcomes
+            ],
+        )
+    return AssignedReviewResponse(
+        content_id=model.content_id.value,
+        version_id=model.version_id.value,
+        assignment_id=model.assignment_id.value,
+        reviewer_principal_id=model.reviewer_principal_id,
+        issuer_principal_id=model.issuer_principal_id,
+        valid_until=model.valid_until,
+        stewardship_state=model.stewardship_state,
+        aggregate_revision=int(model.aggregate_revision),
+        schema_id=model.schema_id,
+        schema_version=model.schema_version,
+        worksheet=AssignedReviewWorksheetResponse(
+            title=worksheet.title,
+            instructions=worksheet.instructions,
+            questions=[
+                AssignedReviewQuestionResponse(
+                    question_id=question.question_id,
+                    prompt=question.prompt,
+                    question_type=question.question_type,
+                    options=list(question.options),
+                    answer=question.answer,
+                    explanation=question.explanation,
+                    learner_hint=question.learner_hint,
+                )
+                for question in worksheet.questions
+            ],
+            qa_assessments=[
+                AssignedReviewQaAssessmentResponse(
+                    question_id=assessment.question_id,
+                    hard_block_clear=assessment.hard_block_clear,
+                    flags=list(assessment.flags),
+                )
+                for assessment in worksheet.qa_assessments
+            ],
+            attestation=attestation,
+        ),
+    )
+
+
+@router.get(
+    "/teacher-os/assigned-reviews/{content_id}/versions/{version_id}",
+    response_model=AssignedReviewResponse,
+    operation_id="teacher_os_assigned_review_get",
+    responses=_VERSION_GET_RESPONSES,
+    tags=["teacher-os"],
+)
+def teacher_os_assigned_review_get(
+    content_id: UUID,
+    version_id: UUID,
+    response: Response,
+    context: Annotated[TrustedSecurityContext, Depends(resolve_trusted_context)],
+    service: Annotated[GetAssignedReviewService, Depends(get_assigned_review_service)],
+) -> AssignedReviewResponse:
+    model = service.get(
+        context.tenant_id,
+        context.principal_id,
+        effective_actor_id=context.principal_id,
+        content_id=_content_id(content_id),
+        version_id=_version_id(version_id),
+    )
+    _assigned_review_no_store(response)
+    response.headers["ETag"] = encode_revision_etag(int(model.aggregate_revision))
+    return _to_assigned_review_response(model)
+
+
+@router.post(
+    "/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/issue-assigned-review",
+    status_code=200,
+    response_model=IssueAssignedReviewResponse,
+    operation_id="teacher_os_assigned_review_issue",
+    responses=_ASSIGNED_REVIEW_MUTATION_RESPONSES,
+    tags=["teacher-os"],
+)
+def teacher_os_assigned_review_issue(
+    content_id: UUID,
+    version_id: UUID,
+    request: Request,
+    response: Response,
+    body: IssueAssignedReviewRequest,
+    context: Annotated[TrustedSecurityContext, Depends(resolve_trusted_context)],
+    service: Annotated[
+        HttpIssueAssignedReviewService, Depends(http_issue_assigned_review_service)
+    ],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> IssueAssignedReviewResponse:
+    key = parse_idempotency_key(idempotency_key)
+    _assigned_review_no_store(response)
+    result = service.issue(
+        context.tenant_id,
+        context.principal_id,
+        content_id=_content_id(content_id),
+        version_id=_version_id(version_id),
+        reviewer_principal_id=body.reviewer_principal_id,
+        idempotency_key=key,
+        event_context=_mutation_event_context(request, context),
+        audit_provenance=api_mutation_audit_provenance(context.principal_id),
+    )
+    return IssueAssignedReviewResponse(
+        assignment_id=result.assignment_id.value,
+        content_id=result.content_id.value,
+        version_id=result.version_id.value,
+        reviewer_principal_id=result.reviewer_principal_id,
+        valid_until=result.valid_until,
+    )
+
+
+@router.post(
+    "/teacher-os/review-queue/{content_id}/versions/{version_id}/actions/revoke-assigned-review",
+    status_code=200,
+    response_model=RevokeAssignedReviewResponse,
+    operation_id="teacher_os_assigned_review_revoke",
+    responses=_ASSIGNED_REVIEW_MUTATION_RESPONSES,
+    tags=["teacher-os"],
+)
+def teacher_os_assigned_review_revoke(
+    content_id: UUID,
+    version_id: UUID,
+    request: Request,
+    response: Response,
+    body: RevokeAssignedReviewRequest,
+    context: Annotated[TrustedSecurityContext, Depends(resolve_trusted_context)],
+    service: Annotated[
+        HttpRevokeAssignedReviewService, Depends(http_revoke_assigned_review_service)
+    ],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> RevokeAssignedReviewResponse:
+    key = parse_idempotency_key(idempotency_key)
+    _assigned_review_no_store(response)
+    result = service.revoke(
+        context.tenant_id,
+        context.principal_id,
+        content_id=_content_id(content_id),
+        version_id=_version_id(version_id),
+        assignment_id=ReviewAssignmentId(body.assignment_id),
+        idempotency_key=key,
+        event_context=_mutation_event_context(request, context),
+        audit_provenance=api_mutation_audit_provenance(context.principal_id),
+    )
+    return RevokeAssignedReviewResponse(
+        assignment_id=result.assignment_id.value,
+        content_id=result.content_id.value,
+        version_id=result.version_id.value,
+    )
 
 
 def _library_review_navigation(
