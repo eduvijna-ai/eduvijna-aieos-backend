@@ -94,7 +94,7 @@ from tests.platform.security.authorization.helpers import seed_principal
 
 FIXED_NOW = datetime(2026, 8, 31, 14, 0, tzinfo=UTC)
 PAST_DUE = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
-FUTURE_AVAILABLE = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+FUTURE_AVAILABLE = datetime(2027, 6, 1, 8, 0, tzinfo=UTC)
 IDEMPOTENCY_RETENTION = timedelta(hours=24)
 CURSOR_KEY = b"aieos360-s01-i03-test-cursor-key"
 
